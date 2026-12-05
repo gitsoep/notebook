@@ -21,6 +21,13 @@ const RATE_MAX = 8;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 10;
 const MAX_BODY = 8 * 1024;
+const UPLOAD_DIR = path.join(__dirname, 'data', 'uploads');
+const MAX_FILE = 50 * 1024 * 1024;
+const MAX_FILE_NAME = 200;
+const UPLOAD_WINDOW_MS = 60 * 1000;
+const UPLOAD_MAX = 10;
+// Only these are served inline (for previews); everything else is a forced download.
+const INLINE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -60,9 +67,167 @@ function scheduleSave() {
 
 function addNote(note, canReceive) {
   notes.push(note);
-  if (notes.length > MAX_NOTES) notes = notes.slice(-MAX_NOTES);
+  if (notes.length > MAX_NOTES) {
+    const dropped = notes.slice(0, notes.length - MAX_NOTES);
+    notes = notes.slice(-MAX_NOTES);
+    for (const old of dropped) if (old.file) removeUpload(old.file.id);
+  }
   scheduleSave();
   broadcast({ type: 'note', note }, undefined, canReceive);
+}
+
+// ---------- File uploads ----------
+
+function uploadPath(id) {
+  return path.join(UPLOAD_DIR, id);
+}
+
+function removeUpload(id) {
+  fs.rm(uploadPath(id), { force: true }, () => {});
+}
+
+// Delete partial uploads and files whose notes were pruned while the server was down.
+function pruneUploads() {
+  let entries;
+  try {
+    entries = fs.readdirSync(UPLOAD_DIR);
+  } catch {
+    return;
+  }
+  const keep = new Set(notes.filter((n) => n.file).map((n) => n.file.id));
+  for (const name of entries) {
+    if (!keep.has(name)) fs.rmSync(path.join(UPLOAD_DIR, name), { force: true });
+  }
+}
+
+function cleanFileName(raw) {
+  const name = String(raw || '')
+    .normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069/\\]/g, '')
+    .trim()
+    .replace(/^\.+/, '');
+  return [...name].slice(0, MAX_FILE_NAME).join('') || 'file';
+}
+
+function cleanMimeType(raw) {
+  const type = String(raw || '').split(';')[0].trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(type) && type.length <= 100
+    ? type
+    : 'application/octet-stream';
+}
+
+function contentDisposition(kind, name) {
+  const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
+function receiveFile(req, dest) {
+  return new Promise((resolve, reject) => {
+    if (Number(req.headers['content-length']) > MAX_FILE) {
+      reject(new auth.AuthError(413, 'Files are limited to 50 MB.'));
+      return;
+    }
+    const out = fs.createWriteStream(dest, { flags: 'wx' });
+    let size = 0;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      req.unpipe(out);
+      out.destroy();
+      fs.rm(dest, { force: true }, () => {});
+      reject(err);
+    };
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > MAX_FILE) fail(new auth.AuthError(413, 'Files are limited to 50 MB.'));
+    });
+    req.on('error', fail);
+    req.on('close', () => {
+      if (!req.complete) fail(new auth.AuthError(400, 'Upload was interrupted.'));
+    });
+    out.on('error', fail);
+    out.on('finish', () => {
+      if (settled) return;
+      settled = true;
+      resolve(size);
+    });
+    req.pipe(out);
+  });
+}
+
+const uploadTimes = new Map();
+
+function uploadAllowed(userId) {
+  const now = Date.now();
+  const times = (uploadTimes.get(userId) || []).filter((t) => now - t < UPLOAD_WINDOW_MS);
+  if (times.length >= UPLOAD_MAX) {
+    uploadTimes.set(userId, times);
+    return false;
+  }
+  times.push(now);
+  uploadTimes.set(userId, times);
+  return true;
+}
+
+async function handleUpload(req, res, me) {
+  if (!uploadAllowed(me.id)) {
+    res.setHeader('Connection', 'close');
+    return sendJson(res, 429, { error: 'Slow down a little — too many uploads at once.' });
+  }
+  const name = cleanFileName(new URL(req.url, 'http://x').searchParams.get('name'));
+  const type = cleanMimeType(req.headers['content-type']);
+  const fileId = crypto.randomUUID();
+  const dest = uploadPath(fileId);
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+  let size;
+  try {
+    size = await receiveFile(req, dest);
+  } catch (err) {
+    // Stop the client from streaming the rest of an oversized body.
+    res.setHeader('Connection', 'close');
+    throw err;
+  }
+  const current = auth.findById(me.id);
+  if (!size || !current || current.disabled) {
+    removeUpload(fileId);
+    return sendJson(res, size ? 401 : 400, { error: size ? 'Not signed in.' : 'That file is empty.' });
+  }
+  const note = {
+    id: crypto.randomUUID(),
+    authorId: me.id,
+    author: me.username,
+    text: '',
+    file: { id: fileId, name, size, type },
+    ts: Date.now(),
+  };
+  addNote(note);
+  return sendJson(res, 201, { note });
+}
+
+function serveUpload(req, res, fileId, download) {
+  const note = notes.find((n) => n.file && n.file.id === fileId);
+  if (!note) return sendJson(res, 404, { error: 'File not found.' });
+  const { name, type } = note.file;
+  const filePath = uploadPath(fileId);
+  fs.stat(filePath, (err, stat) => {
+    if (err || !stat.isFile()) return sendJson(res, 404, { error: 'File not found.' });
+    const inline = !download && INLINE_TYPES.has(type);
+    res.writeHead(200, {
+      'Content-Type': inline ? type : 'application/octet-stream',
+      'Content-Length': stat.size,
+      'Content-Disposition': contentDisposition(inline ? 'inline' : 'attachment', name),
+      'Cache-Control': 'private, max-age=86400',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    });
+    if (req.method === 'HEAD') return res.end();
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => res.destroy());
+    stream.pipe(res);
+  });
 }
 
 // ---------- HTTP helpers ----------
@@ -195,9 +360,10 @@ function noteLoginFailure(ip) {
 // ---------- API ----------
 
 async function handleApi(req, res, pathname) {
-  if (req.method !== 'GET') {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
     if (!sameOrigin(req)) return sendJson(res, 403, { error: 'Cross-origin request blocked.' });
-    if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+    const isUpload = req.method === 'POST' && pathname === '/api/files';
+    if (!isUpload && !String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
       return sendJson(res, 415, { error: 'Expected JSON.' });
     }
   }
@@ -257,6 +423,14 @@ async function handleApi(req, res, pathname) {
   }
 
   if (me.mustChangePassword) return sendJson(res, 403, { error: 'Change your password first.' });
+
+  if (route === 'POST /api/files') return handleUpload(req, res, me);
+
+  const fileMatch = pathname.match(/^\/api\/files\/([0-9a-f-]{36})$/);
+  if (fileMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+    return serveUpload(req, res, fileMatch[1], new URL(req.url, 'http://x').searchParams.has('download'));
+  }
+
   if (me.role !== 'admin') return sendJson(res, 403, { error: 'Only admins can manage users.' });
 
   if (route === 'GET /api/users') return sendJson(res, 200, { users: auth.listUsers() });
@@ -391,6 +565,8 @@ const server = http.createServer(async (req, res) => {
   }
   serveStatic(req, res, urlPath);
 });
+// Allow slow connections enough time to finish a 50 MB upload.
+server.requestTimeout = 30 * 60 * 1000;
 
 // ---------- WebSocket ----------
 
@@ -537,6 +713,9 @@ const heartbeat = setInterval(() => {
   }
   const now = Date.now();
   for (const [ip, f] of loginFailures) if (now > f.reset) loginFailures.delete(ip);
+  for (const [id, times] of uploadTimes) {
+    if (!times.some((t) => now - t < UPLOAD_WINDOW_MS)) uploadTimes.delete(id);
+  }
   auth.pruneSessions();
 }, 30000);
 wss.on('close', () => clearInterval(heartbeat));
@@ -564,6 +743,8 @@ function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
+pruneUploads();
 
 bootstrapAdmin()
   .then(() => {

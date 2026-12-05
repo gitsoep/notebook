@@ -5,6 +5,10 @@ A shared, real-time chat page where signed-in users exchange notes on one common
 - Live notes over WebSockets, with an online list and typing indicator
 - Notes persist to `data/notes.json` (last 500 kept)
 - Enter to send a note, Shift+Enter for a new line; URLs become links
+- File sharing up to 50 MB per file — use the paperclip, drag files onto the notebook, or paste them.
+  Images (PNG, JPEG, GIF, WebP, AVIF) show an inline preview; other files download. Files are stored in
+  `data/uploads/`, only signed-in users can fetch them, and they're deleted along with their note when it
+  falls out of the last 500.
 - Optional desktop notifications for new notes from others while the tab is in the background — click
   **Alerts** in the sidebar to turn them on (requires HTTPS or `localhost`)
 
@@ -34,7 +38,10 @@ npm install
 npm start            # http://localhost:3000  (override with PORT=8080 npm start)
 ```
 
-Data files (`data/users.json`, `data/sessions.json`, `data/notes.json`) are created automatically.
+Data files (`data/users.json`, `data/sessions.json`, `data/notes.json`, `data/uploads/`) are created automatically.
+
+Behind a reverse proxy, raise its request body limit to allow 50 MB uploads (for nginx:
+`client_max_body_size 50m;` — the default is 1 MB).
 
 ## Run with Docker
 
@@ -51,5 +58,5 @@ environment before starting to configure the initial account yourself. The data 
 the `notebook-data` named volume across container rebuilds and restarts.
 
 To stop the container, run `docker compose down`. The named volume is retained; use
-`docker compose down -v` only if you also want to delete the stored users, sessions, and notes.
+`docker compose down -v` only if you also want to delete the stored users, sessions, notes and uploaded files.
 When serving over HTTPS, set `COOKIE_SECURE=1`.

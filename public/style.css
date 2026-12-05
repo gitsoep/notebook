@@ -458,6 +458,87 @@ svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width:
 .send:active:not(:disabled) { transform: scale(.94); }
 .send:disabled { background: var(--surface-2); color: var(--faint); cursor: not-allowed; }
 
+.attach {
+  flex: none;
+  align-self: center;
+  width: 32px; height: 32px;
+  margin-left: -8px;
+  padding: 6px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color .15s, background .15s;
+}
+.attach:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
+.attach:disabled { color: var(--faint); cursor: not-allowed; }
+
+.upload {
+  display: flex; align-items: center; gap: 10px;
+  margin: 0 16px 8px;
+  padding: 6px 6px 6px 14px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.upload[hidden] { display: none; }
+.upload__name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload__bar { flex: 1 1 80px; height: 4px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.upload__bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+.upload__pct { font-family: var(--mono); font-size: 11px; min-width: 4ch; text-align: right; }
+.upload__cancel {
+  flex: none;
+  width: 26px; height: 26px;
+  padding: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.upload__cancel:hover { color: var(--text); background: var(--surface-2); }
+
+.panel.is-dropping .composer {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+/* ---------- File notes ---------- */
+
+.note__body--file { display: flex; flex-direction: column; gap: 8px; padding: 8px; white-space: normal; }
+.file__preview { display: block; }
+.file__preview img {
+  display: block;
+  max-width: min(360px, 100%);
+  max-height: 320px;
+  border-radius: 10px;
+  object-fit: contain;
+}
+.file {
+  display: flex; align-items: center; gap: 10px;
+  min-width: 0;
+  padding: 4px 8px 4px 4px;
+  color: inherit;
+  text-decoration: none;
+  border-radius: 10px;
+}
+.file__icon {
+  flex: none;
+  width: 36px; height: 36px;
+  padding: 8px;
+  border-radius: 10px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.file__info { display: flex; flex-direction: column; min-width: 0; }
+.file__name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px; }
+.file__size { font-family: var(--mono); font-size: 11px; opacity: .7; }
+.file:hover .file__name { text-decoration: underline; text-underline-offset: 3px; }
+.note.is-mine .file__icon { color: var(--accent-ink); background: rgba(11, 26, 46, .12); }
+
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ---------- Forms ---------- */

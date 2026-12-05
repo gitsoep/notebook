@@ -6,6 +6,8 @@
     openPassword: $('open-password'), logout: $('logout'), notifyToggle: $('notify-toggle'), presenceToggle: $('presence-toggle'), openAdmin: $('open-admin'),
     page: $('page'), notes: $('notes'), empty: $('empty'),
     composer: $('composer'), text: $('text'), send: $('send'), counter: $('counter'), typing: $('typing'),
+    attach: $('attach'), file: $('file'), upload: $('upload'), uploadName: $('upload-name'),
+    uploadBar: $('upload-bar'), uploadPct: $('upload-pct'), uploadCancel: $('upload-cancel'),
     login: $('login'), loginForm: $('login-form'), loginUsername: $('login-username'),
     loginPassword: $('login-password'), loginError: $('login-error'), loginNotice: $('login-notice'),
     loginSubmit: $('login-submit'),
@@ -22,6 +24,8 @@
 
   const INKS = ['#ff8a65', '#6aa8ff', '#4fd18b', '#ffc24b', '#b79bff', '#ff7ab8', '#3fd0d4', '#e6b07e', '#8f9cff', '#f5a25d'];
   const MAX = 100000;
+  const MAX_FILE = 50 * 1024 * 1024;
+  const INLINE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']);
   const CLOSE_REASONS = {
     'signed-out': 'You signed out.',
     'session-revoked': 'Your session ended. Please sign in again.',
@@ -125,10 +129,23 @@
     return fmtDate(ts);
   }
 
+  function fmtSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    const units = ['KB', 'MB', 'GB'];
+    let n = bytes / 1024;
+    let i = 0;
+    while (n >= 1024 && i < units.length - 1) {
+      n /= 1024;
+      i++;
+    }
+    return `${n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+  }
+
   // ---------- Notes ----------
 
   function setComposerEnabled(on) {
     els.text.disabled = !on;
+    els.attach.disabled = !on;
     updateSendState();
   }
 
@@ -227,9 +244,9 @@
       time.textContent = fmtTime(note.ts);
       head.append(author, time);
 
-      const body = document.createElement('p');
-      body.className = 'note__body';
-      appendLinkified(body, note.text);
+      const body = note.file ? fileBody(note.file) : document.createElement('p');
+      body.className = 'note__body' + (note.file ? ' note__body--file' : '');
+      if (!note.file) appendLinkified(body, note.text);
       body.title = new Date(note.ts).toLocaleString();
 
       content.append(head, body);
@@ -241,14 +258,79 @@
     els.empty.hidden = true;
   }
 
+  function fileBody(file) {
+    const url = `/api/files/${encodeURIComponent(file.id)}`;
+    const body = document.createElement('div');
+
+    if (INLINE_TYPES.has(file.type)) {
+      const preview = document.createElement('a');
+      preview.className = 'file__preview';
+      preview.href = url;
+      preview.target = '_blank';
+      preview.rel = 'noopener';
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = file.name;
+      img.loading = 'lazy';
+      preview.append(img);
+      body.append(preview);
+    }
+
+    const link = document.createElement('a');
+    link.className = 'file';
+    link.href = `${url}?download=1`;
+    link.download = file.name;
+    const icon = document.createElement('span');
+    icon.className = 'file__icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = '<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M12 11v6M9.5 14.5 12 17l2.5-2.5" /></svg>';
+    const info = document.createElement('span');
+    info.className = 'file__info';
+    const name = document.createElement('span');
+    name.className = 'file__name';
+    name.textContent = file.name;
+    const size = document.createElement('span');
+    size.className = 'file__size';
+    size.textContent = fmtSize(file.size);
+    info.append(name, size);
+    link.append(icon, info);
+    body.append(link);
+    return body;
+  }
+
   function nearBottom() {
     const p = els.page;
     return p.scrollHeight - p.scrollTop - p.clientHeight < 120;
   }
 
+  // Stay pinned to the newest note while content above it grows (e.g. image previews loading).
+  let pinned = true;
+  let autoScrolling = false;
+  let lastScrollHeight = 0;
+
   function scrollToBottom(smooth) {
+    pinned = true;
+    autoScrolling = smooth;
     els.page.scrollTo({ top: els.page.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
   }
+
+  els.page.addEventListener('scroll', () => {
+    // Scrolls caused by content resizing (scroll anchoring) shouldn't unpin.
+    const height = els.page.scrollHeight;
+    if (!autoScrolling && height === lastScrollHeight) pinned = nearBottom();
+    lastScrollHeight = height;
+  }, { passive: true });
+  els.page.addEventListener('scrollend', () => {
+    if (!autoScrolling) return;
+    autoScrolling = false;
+    if (pinned) els.page.scrollTop = els.page.scrollHeight;
+  });
+  for (const type of ['wheel', 'touchstart', 'keydown', 'mousedown']) {
+    els.page.addEventListener(type, () => { autoScrolling = false; }, { passive: true });
+  }
+  new ResizeObserver(() => {
+    if (pinned) els.page.scrollTop = els.page.scrollHeight;
+  }).observe(els.notes);
 
   function renderUsers(users) {
     els.users.replaceChildren(...users.map((u) => {
@@ -420,6 +502,7 @@
     }
     me = null;
     pwForced = false;
+    cancelUploads();
     for (const d of document.querySelectorAll('dialog[open]')) d.close();
     els.me.hidden = true;
     els.openAdmin.hidden = true;
@@ -565,9 +648,10 @@
   function notifyNote(note) {
     if (!notifyEnabled() || note.system || isMine(note)) return;
     if (document.visibilityState === 'visible' && document.hasFocus()) return;
-    const body = note.text.length > 180 ? note.text.slice(0, 177) + '…' : note.text;
+    const text = note.file ? `📎 ${note.file.name} (${fmtSize(note.file.size)})` : note.text;
+    const body = text.length > 180 ? text.slice(0, 177) + '…' : text;
     try {
-      const n = new Notification(`${note.author} wrote a note`, { body, tag: `note-${note.id}` });
+      const n = new Notification(`${note.author} ${note.file ? 'shared a file' : 'wrote a note'}`, { body, tag: `note-${note.id}` });
       n.addEventListener('click', () => {
         window.focus();
         scrollToBottom(true);
@@ -847,6 +931,122 @@
       lastTypingSent = now;
       ws.send(JSON.stringify({ type: 'typing' }));
     }
+  });
+
+  // ---------- File uploads ----------
+
+  const uploadQueue = [];
+  let uploadXhr = null;
+
+  function queueFiles(files) {
+    if (!me || els.attach.disabled) return;
+    for (const file of files) {
+      if (file.size > MAX_FILE) {
+        toast(`“${file.name}” is larger than 50 MB.`);
+      } else if (!file.size) {
+        toast(`“${file.name}” is empty.`);
+      } else {
+        uploadQueue.push(file);
+      }
+    }
+    if (!uploadXhr) nextUpload();
+  }
+
+  function showUploadProgress(file, loaded) {
+    const pct = file.size ? Math.min(100, Math.round((loaded / file.size) * 100)) : 0;
+    const more = uploadQueue.length ? ` (+${uploadQueue.length} more)` : '';
+    els.uploadName.textContent = `${file.name}${more}`;
+    els.uploadBar.style.width = `${pct}%`;
+    els.uploadPct.textContent = `${pct}%`;
+    els.upload.hidden = false;
+  }
+
+  function nextUpload() {
+    const file = uploadQueue.shift();
+    if (!file) {
+      uploadXhr = null;
+      els.upload.hidden = true;
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    uploadXhr = xhr;
+    xhr.open('POST', `/api/files?name=${encodeURIComponent(file.name)}`);
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    xhr.upload.addEventListener('progress', (e) => showUploadProgress(file, e.loaded));
+    const finish = (message) => {
+      if (uploadXhr !== xhr) return;
+      if (message) toast(message);
+      nextUpload();
+    };
+    xhr.addEventListener('load', () => {
+      if (xhr.status === 401) {
+        uploadQueue.length = 0;
+        uploadXhr = null;
+        els.upload.hidden = true;
+        signedOut(CLOSE_REASONS['session-revoked']);
+        return;
+      }
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch { /* empty body */ }
+      finish(xhr.status >= 200 && xhr.status < 300 ? '' : data.error || `Upload failed (${xhr.status}).`);
+    });
+    xhr.addEventListener('error', () => finish(`Couldn’t upload “${file.name}”. Check your connection.`));
+    xhr.addEventListener('abort', () => finish(''));
+    showUploadProgress(file, 0);
+    xhr.send(file);
+  }
+
+  function cancelUploads() {
+    uploadQueue.length = 0;
+    const xhr = uploadXhr;
+    uploadXhr = null;
+    els.upload.hidden = true;
+    if (xhr) xhr.abort();
+  }
+
+  els.attach.addEventListener('click', () => els.file.click());
+  els.file.multiple = true;
+  els.file.addEventListener('change', () => {
+    queueFiles([...els.file.files]);
+    els.file.value = '';
+  });
+  els.uploadCancel.addEventListener('click', () => {
+    cancelUploads();
+    toast('Upload cancelled.');
+  });
+
+  els.text.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (!files.length) return;
+    e.preventDefault();
+    queueFiles(files);
+  });
+
+  const panel = els.composer.closest('.panel');
+  let dragDepth = 0;
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  panel.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e) || els.attach.disabled) return;
+    e.preventDefault();
+    dragDepth++;
+    panel.classList.add('is-dropping');
+  });
+  panel.addEventListener('dragover', (e) => {
+    if (!hasFiles(e) || els.attach.disabled) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  panel.addEventListener('dragleave', (e) => {
+    if (!hasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) panel.classList.remove('is-dropping');
+  });
+  panel.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    panel.classList.remove('is-dropping');
+    queueFiles([...e.dataTransfer.files]);
   });
 
   // ---------- Boot ----------
