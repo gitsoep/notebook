@@ -15,7 +15,7 @@ const CORS_ORIGINS = new Set([
   'https://notes.soep.org',
 ]);
 const MAX_NOTES = 500;
-const MAX_TEXT = 2000;
+const MAX_TEXT = 100000;
 const RATE_WINDOW_MS = 5000;
 const RATE_MAX = 8;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -394,7 +394,7 @@ const server = http.createServer(async (req, res) => {
 
 // ---------- WebSocket ----------
 
-const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 
 server.on('upgrade', (req, socket, head) => {
   const reject = (status) => {

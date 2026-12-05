@@ -21,7 +21,7 @@
   };
 
   const INKS = ['#ff8a65', '#6aa8ff', '#4fd18b', '#ffc24b', '#b79bff', '#ff7ab8', '#3fd0d4', '#e6b07e', '#8f9cff', '#f5a25d'];
-  const MAX = 2000;
+  const MAX = 100000;
   const CLOSE_REASONS = {
     'signed-out': 'You signed out.',
     'session-revoked': 'Your session ended. Please sign in again.',
