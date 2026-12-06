@@ -853,6 +853,27 @@ wss.on('connection', (ws) => {
     }
     if (!msg || typeof msg !== 'object') return;
 
+    if (msg.type === 'delete-note') {
+      if (current.role !== 'admin') {
+        send(ws, { type: 'note-delete-error', id: msg.id, message: 'Only admins can delete messages.' });
+        return;
+      }
+      if (typeof msg.id !== 'string') {
+        send(ws, { type: 'note-delete-error', id: '', message: 'That message could not be deleted.' });
+        return;
+      }
+      const index = notes.findIndex((note) => note.id === msg.id && !note.system);
+      if (index < 0) {
+        send(ws, { type: 'note-delete-error', id: msg.id, message: 'That message no longer exists.' });
+        return;
+      }
+      const [deleted] = notes.splice(index, 1);
+      if (deleted.file) removeUpload(deleted.file.id);
+      scheduleSave();
+      broadcast({ type: 'note-deleted', id: deleted.id });
+      return;
+    }
+
     if (msg.type === 'note') {
       const text = typeof msg.text === 'string' ? msg.text.replace(/\r\n/g, '\n').trim() : '';
       if (!text) return;

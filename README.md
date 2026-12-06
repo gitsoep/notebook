@@ -21,6 +21,7 @@ There is no self-signup — **only admins can create accounts**.
   temporary password to the console. Set `ADMIN_USERNAME` / `ADMIN_PASSWORD` to choose them yourself.
 - Admins open **Manage users** in the sidebar to create users (Member or Admin), reset passwords,
   change roles, disable/enable or delete accounts. Deleted users' notes stay in the notebook.
+- Admins can delete chat messages, including attached files, for everyone.
 - New or reset accounts get a temporary password; the user must choose their own at first sign-in.
 - Disabling, deleting or resetting a user signs them out everywhere immediately.
 - Lost admin access? Stop the server, run `npm run create-admin -- <username>`, then start it again.

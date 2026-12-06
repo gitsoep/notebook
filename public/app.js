@@ -311,6 +311,26 @@
       const content = document.createElement('div');
       content.className = 'note__content';
 
+      if (me && me.role === 'admin') {
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'note__delete';
+        remove.dataset.deleteNote = note.id;
+        remove.setAttribute('aria-label', `Delete message from ${note.author}`);
+        remove.title = 'Delete message';
+        remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 11v6M14 11v6M6.5 7l.8 13h9.4l.8-13M9 7V4h6v3" /></svg>';
+        remove.addEventListener('click', () => {
+          if (!confirm('Delete this message? This can’t be undone.')) return;
+          if (!ws || ws.readyState !== WebSocket.OPEN) {
+            toast('You’re disconnected. Try again when the connection is back.');
+            return;
+          }
+          remove.disabled = true;
+          ws.send(JSON.stringify({ type: 'delete-note', id: note.id }));
+        });
+        li.append(remove);
+      }
+
       const head = document.createElement('div');
       head.className = 'note__head';
       const author = document.createElement('span');
@@ -487,6 +507,17 @@
           renderNote(msg.note);
           if (stick) scrollToBottom(true);
           notifyNote(msg.note);
+          break;
+        }
+        case 'note-deleted':
+          allNotes = allNotes.filter((note) => note.id !== msg.id);
+          renderAllNotes();
+          break;
+        case 'note-delete-error': {
+          const button = [...els.notes.querySelectorAll('.note__delete')]
+            .find((item) => item.dataset.deleteNote === msg.id);
+          if (button) button.disabled = false;
+          toast(msg.message);
           break;
         }
         case 'presence':
