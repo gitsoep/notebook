@@ -508,6 +508,7 @@ function readPreviewMetadata(html, url) {
 const previewRequests = new Map();
 
 async function getLinkPreview(req, res, me, urlText) {
+  if (me.role !== 'admin') return sendJson(res, 403, { error: 'Only admins can load link previews.' });
   if (!sameOrigin(req)) return sendJson(res, 403, { error: 'Cross-origin request blocked.' });
   const now = Date.now();
   const requests = (previewRequests.get(me.id) || []).filter((time) => now - time < PREVIEW_WINDOW_MS);

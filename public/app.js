@@ -3,7 +3,7 @@
   const els = {
     status: $('status'), today: $('today'), users: $('users'), count: $('count'),
     me: $('me'), meName: $('me-name'), meRole: $('me-role'), meAvatar: $('me-avatar'),
-    openPassword: $('open-password'), logout: $('logout'), notifyToggle: $('notify-toggle'), presenceToggle: $('presence-toggle'), openAdmin: $('open-admin'),
+    openPassword: $('open-password'), logout: $('logout'), notifyToggle: $('notify-toggle'), presenceToggle: $('presence-toggle'), linkPreviewToggle: $('link-preview-toggle'), openAdmin: $('open-admin'),
     page: $('page'), notes: $('notes'), empty: $('empty'),
     composer: $('composer'), text: $('text'), send: $('send'), counter: $('counter'), typing: $('typing'),
     attach: $('attach'), file: $('file'), upload: $('upload'), uploadName: $('upload-name'),
@@ -44,6 +44,9 @@
   let allNotes = [];
   const PRESENCE_KEY = 'cn_presence';
   let showPresence = localStorage.getItem(PRESENCE_KEY) !== '0';
+  const LINK_PREVIEW_KEY = 'cn_link_previews';
+  let showLinkPreviews = false;
+  let linkPreviewUserId = null;
   let lastTypingSent = 0;
   let knownUsers = new Set();
   let pwForced = false;
@@ -231,6 +234,7 @@
   }
 
   function appendLinkPreviews(parent, text) {
+    if (!me || me.role !== 'admin' || !showLinkPreviews) return;
     const re = /\bhttps?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g;
     const seen = new Set();
     let count = 0;
@@ -269,6 +273,9 @@
   const isVisible = (note) => showPresence || !isPresence(note);
 
   function renderAllNotes() {
+    if (previewObserver) {
+      els.notes.querySelectorAll('.link-preview').forEach((card) => previewObserver.unobserve(card));
+    }
     els.notes.replaceChildren();
     lastNote = null;
     const visible = allNotes.filter(isVisible);
@@ -533,7 +540,12 @@
   // ---------- Session ----------
 
   function setMe(user) {
+    const couldSeePreviews = me?.role === 'admin' && showLinkPreviews;
     me = user;
+    if (linkPreviewUserId !== user.id) {
+      linkPreviewUserId = user.id;
+      showLinkPreviews = localStorage.getItem(`${LINK_PREVIEW_KEY}:${user.id}`) === '1';
+    }
     els.meName.textContent = user.username;
     els.meRole.textContent = user.role === 'admin' ? 'Admin' : 'Member';
     els.meRole.classList.toggle('is-admin', user.role === 'admin');
@@ -542,6 +554,9 @@
     els.me.hidden = false;
     els.openAdmin.hidden = user.role !== 'admin' || user.mustChangePassword;
     els.presenceToggle.hidden = user.role !== 'admin';
+    els.linkPreviewToggle.hidden = user.role !== 'admin';
+    renderLinkPreviewToggle();
+    if (couldSeePreviews !== (user.role === 'admin' && showLinkPreviews) && allNotes.length) renderAllNotes();
     if (user.role !== 'admin' && els.adminDialog.open) els.adminDialog.close();
   }
 
@@ -666,6 +681,22 @@
     showPresence = !showPresence;
     localStorage.setItem(PRESENCE_KEY, showPresence ? '1' : '0');
     renderPresenceToggle();
+    renderAllNotes();
+    scrollToBottom(false);
+  });
+
+  function renderLinkPreviewToggle() {
+    els.linkPreviewToggle.textContent = showLinkPreviews ? 'Link previews on' : 'Link previews off';
+    els.linkPreviewToggle.setAttribute('aria-checked', String(showLinkPreviews));
+    els.linkPreviewToggle.title = showLinkPreviews
+      ? 'Hide page previews on this browser'
+      : 'Show page previews on this browser';
+  }
+
+  els.linkPreviewToggle.addEventListener('click', () => {
+    showLinkPreviews = !showLinkPreviews;
+    localStorage.setItem(`${LINK_PREVIEW_KEY}:${me.id}`, showLinkPreviews ? '1' : '0');
+    renderLinkPreviewToggle();
     renderAllNotes();
     scrollToBottom(false);
   });

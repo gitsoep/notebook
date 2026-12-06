@@ -4,7 +4,8 @@ A shared, real-time chat page where signed-in users exchange notes on one common
 
 - Live notes over WebSockets, with an online list and typing indicator
 - Notes persist to `data/notes.json` (last 500 kept)
-- Enter to send a note, Shift+Enter for a new line; URLs become links with compact page previews
+- Enter to send a note, Shift+Enter for a new line; URLs become links. Admins can optionally enable compact
+  link previews for their own account in the browser’s account menu (off by default).
 - File sharing up to 50 MB per file — use the paperclip, drag files onto the notebook, or paste them.
   Images (PNG, JPEG, GIF, WebP, AVIF) show an inline preview; other files download. Files are stored in
   `data/uploads/`, only signed-in users can fetch them, and they're deleted along with their note when it
