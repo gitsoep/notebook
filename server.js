@@ -1,7 +1,10 @@
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const dns = require('dns');
+const net = require('net');
 const { WebSocketServer, WebSocket } = require('ws');
 const auth = require('./auth');
 
@@ -26,6 +29,8 @@ const MAX_FILE = 50 * 1024 * 1024;
 const MAX_FILE_NAME = 200;
 const UPLOAD_WINDOW_MS = 60 * 1000;
 const UPLOAD_MAX = 10;
+const PREVIEW_WINDOW_MS = 60 * 1000;
+const PREVIEW_MAX = 60;
 // Only these are served inline (for previews); everything else is a forced download.
 const INLINE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']);
 
@@ -357,6 +362,179 @@ function noteLoginFailure(ip) {
   else f.count++;
 }
 
+function isPublicAddress(address) {
+  const family = net.isIP(address);
+  if (family === 4) {
+    const [a, b] = address.split('.').map(Number);
+    return !(
+      a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 0) ||
+      (a === 192 && b === 168) ||
+      (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+      (a === 203 && b === 0)
+    );
+  }
+  if (family !== 6) return false;
+  const first = parseInt(address.split(':')[0] || '0', 16);
+  return first >= 0x2000 && first <= 0x3fff &&
+    !address.toLowerCase().startsWith('2001:db8:') &&
+    !address.toLowerCase().startsWith('2001:0:');
+}
+
+async function lookupPublicAddress(hostname) {
+  const host = hostname.replace(/^\[|\]$/g, '');
+  const family = net.isIP(host);
+  let addresses;
+  if (family) {
+    addresses = [{ address: host, family }];
+  } else {
+    addresses = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('DNS lookup timed out.')), 3000);
+      dns.promises.lookup(host, { all: true, verbatim: true }).then(
+        (result) => { clearTimeout(timer); resolve(result); },
+        (err) => { clearTimeout(timer); reject(err); },
+      );
+    });
+  }
+  if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
+    throw new Error('The destination is not public.');
+  }
+  return addresses[0];
+}
+
+async function fetchPreviewHtml(rawUrl, redirects = 0) {
+  const url = new URL(rawUrl);
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+    throw new Error('Unsupported URL.');
+  }
+  if (url.port && Number(url.port) !== (url.protocol === 'https:' ? 443 : 80)) {
+    throw new Error('Unsupported port.');
+  }
+  url.hash = '';
+  const resolved = await lookupPublicAddress(url.hostname);
+  const transport = url.protocol === 'https:' ? https : http;
+
+  return new Promise((resolve, reject) => {
+    const req = transport.request({
+      protocol: url.protocol,
+      hostname: url.hostname.replace(/^\[|\]$/g, ''),
+      port: url.port || undefined,
+      path: `${url.pathname}${url.search}`,
+      method: 'GET',
+      headers: { Accept: 'text/html,application/xhtml+xml', 'User-Agent': 'NotebookLinkPreview/1.0' },
+      agent: false,
+      lookup: (_host, options, callback) => {
+        const answer = { address: resolved.address, family: resolved.family };
+        if (options && options.all) callback(null, [answer]);
+        else callback(null, answer.address, answer.family);
+      },
+    }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
+        const location = res.headers.location;
+        res.resume();
+        if (!location || redirects >= 3) return reject(new Error('Too many redirects.'));
+        try {
+          resolve(fetchPreviewHtml(new URL(location, url).href, redirects + 1));
+        } catch (err) {
+          reject(err);
+        }
+        return;
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300 ||
+          !/^text\/(html|xhtml)/i.test(String(res.headers['content-type'] || ''))) {
+        res.resume();
+        reject(new Error('The destination did not return an HTML page.'));
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      res.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > 512 * 1024) {
+          req.destroy(new Error('The page is too large.'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      res.on('error', reject);
+    });
+    const timer = setTimeout(() => req.destroy(new Error('The request timed out.')), 7000);
+    req.on('close', () => clearTimeout(timer));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function decodeHtml(value) {
+  return value
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCodePoint(parseInt(code, 16)))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function readPreviewMetadata(html, url) {
+  const metadata = new Map();
+  for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const attrs = new Map();
+    for (const attr of tag[0].matchAll(/([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+      attrs.set(attr[1].toLowerCase(), attr[2] ?? attr[3] ?? attr[4] ?? '');
+    }
+    const key = (attrs.get('property') || attrs.get('name') || '').toLowerCase();
+    if (key && attrs.has('content')) metadata.set(key, attrs.get('content'));
+  }
+  const titleTag = html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i)?.[1] || '';
+  const title = decodeHtml(metadata.get('og:title') || metadata.get('twitter:title') || titleTag);
+  const description = decodeHtml(
+    metadata.get('og:description') || metadata.get('twitter:description') || metadata.get('description') || '',
+  );
+  return {
+    title: [...(title || url.hostname)].slice(0, 180).join(''),
+    description: [...description].slice(0, 300).join(''),
+    site: [...decodeHtml(metadata.get('og:site_name') || url.hostname)].slice(0, 80).join(''),
+  };
+}
+
+const previewRequests = new Map();
+
+async function getLinkPreview(req, res, me, urlText) {
+  if (!sameOrigin(req)) return sendJson(res, 403, { error: 'Cross-origin request blocked.' });
+  const now = Date.now();
+  const requests = (previewRequests.get(me.id) || []).filter((time) => now - time < PREVIEW_WINDOW_MS);
+  if (requests.length >= PREVIEW_MAX) {
+    previewRequests.set(me.id, requests);
+    return sendJson(res, 429, { error: 'Too many link previews. Try again shortly.' });
+  }
+  requests.push(now);
+  previewRequests.set(me.id, requests);
+  if (previewRequests.size > 1000) {
+    for (const [userId, times] of previewRequests) {
+      if (!times.some((time) => now - time < PREVIEW_WINDOW_MS)) previewRequests.delete(userId);
+    }
+  }
+
+  let url;
+  try {
+    if (typeof urlText !== 'string' || urlText.length > 2000) throw new Error();
+    url = new URL(urlText);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error();
+    const html = await fetchPreviewHtml(url.href);
+    return sendJson(res, 200, readPreviewMetadata(html, url));
+  } catch {
+    return sendJson(res, 502, { error: 'A preview could not be loaded for this link.' });
+  }
+}
+
 // ---------- API ----------
 
 async function handleApi(req, res, pathname) {
@@ -402,6 +580,9 @@ async function handleApi(req, res, pathname) {
   const me = session.user;
 
   if (route === 'GET /api/me') return sendJson(res, 200, { user: auth.publicUser(me) });
+  if (req.method === 'GET' && pathname === '/api/link-preview') {
+    return getLinkPreview(req, res, me, new URL(req.url, 'http://x').searchParams.get('url'));
+  }
 
   if (route === 'POST /api/me/password') {
     if (loginBlocked(ip)) {

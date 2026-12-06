@@ -193,6 +193,77 @@
     if (last < text.length) parent.append(text.slice(last));
   }
 
+  const previewCache = new Map();
+  const previewObserver = 'IntersectionObserver' in window
+    ? new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        previewObserver.unobserve(entry.target);
+        loadLinkPreview(entry.target);
+      }
+    }, { root: els.page, rootMargin: '240px' })
+    : null;
+
+  function loadLinkPreview(card) {
+    const url = card.dataset.url;
+    let request = previewCache.get(url);
+    if (!request) {
+      request = api('GET', `/api/link-preview?url=${encodeURIComponent(url)}`);
+      previewCache.set(url, request);
+      if (previewCache.size > 500) previewCache.delete(previewCache.keys().next().value);
+    }
+
+    const title = card.querySelector('.link-preview__title');
+    const description = card.querySelector('.link-preview__description');
+    request.then((metadata) => {
+      title.textContent = metadata.title;
+      description.textContent = metadata.description;
+      description.hidden = !metadata.description;
+      card.querySelector('.link-preview__site').textContent = metadata.site;
+      card.classList.remove('is-loading');
+    }).catch(() => {
+      title.textContent = 'Preview unavailable';
+      description.textContent = '';
+      description.hidden = true;
+      card.classList.remove('is-loading');
+      card.classList.add('is-unavailable');
+    });
+  }
+
+  function appendLinkPreviews(parent, text) {
+    const re = /\bhttps?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g;
+    const seen = new Set();
+    let count = 0;
+    for (const match of text.matchAll(re)) {
+      const url = toSafeExternalUrl(match[0]);
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      if (count++ >= 2) break;
+
+      const card = document.createElement('a');
+      card.className = 'link-preview is-loading';
+      card.href = url;
+      card.target = '_blank';
+      card.rel = 'noopener noreferrer';
+      card.dataset.url = url;
+      card.setAttribute('aria-label', `Open link preview for ${new URL(url).hostname}`);
+
+      const site = document.createElement('span');
+      site.className = 'link-preview__site';
+      site.textContent = new URL(url).hostname;
+      const title = document.createElement('strong');
+      title.className = 'link-preview__title';
+      title.textContent = 'Loading link preview…';
+      const description = document.createElement('span');
+      description.className = 'link-preview__description';
+      description.hidden = true;
+      card.append(site, title, description);
+      parent.append(card);
+      if (previewObserver) previewObserver.observe(card);
+      else loadLinkPreview(card);
+    }
+  }
+
   const isMine = (note) => !!me && (note.authorId ? note.authorId === me.id : note.author === me.username);
   const isPresence = (note) => !!note.system && /(?:opened|closed) the notebook$/.test(note.text);
   const isVisible = (note) => showPresence || !isPresence(note);
@@ -250,6 +321,7 @@
       body.title = new Date(note.ts).toLocaleString();
 
       content.append(head, body);
+      if (!note.file) appendLinkPreviews(content, note.text);
       li.append(avatar, content);
     }
 
