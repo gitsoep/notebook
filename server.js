@@ -17,7 +17,6 @@ const CORS_ORIGINS = new Set([
   'https://notebook.soep.org',
   'https://notes.soep.org',
 ]);
-const MAX_NOTES = 500;
 const MAX_TEXT = 100000;
 const RATE_WINDOW_MS = 5000;
 const RATE_MAX = 8;
@@ -50,7 +49,7 @@ let saveTimer = null;
 function loadNotes() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    return Array.isArray(parsed) ? parsed.slice(-MAX_NOTES) : [];
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
@@ -72,11 +71,6 @@ function scheduleSave() {
 
 function addNote(note, canReceive) {
   notes.push(note);
-  if (notes.length > MAX_NOTES) {
-    const dropped = notes.slice(0, notes.length - MAX_NOTES);
-    notes = notes.slice(-MAX_NOTES);
-    for (const old of dropped) if (old.file) removeUpload(old.file.id);
-  }
   scheduleSave();
   broadcast({ type: 'note', note }, undefined, canReceive);
 }
@@ -91,7 +85,7 @@ function removeUpload(id) {
   fs.rm(uploadPath(id), { force: true }, () => {});
 }
 
-// Delete partial uploads and files whose notes were pruned while the server was down.
+// Delete partial uploads and files no longer referenced by a note.
 function pruneUploads() {
   let entries;
   try {

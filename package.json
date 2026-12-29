@@ -4,7 +4,7 @@
   "description": "Shared notebook chat for exchanging notes",
   "main": "server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test",
     "start": "node server.js",
     "create-admin": "node scripts/create-admin.js"
   },

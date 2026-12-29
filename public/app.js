@@ -499,7 +499,6 @@
           break;
         case 'note': {
           allNotes.push(msg.note);
-          if (allNotes.length > 500) allNotes = allNotes.slice(-500);
           if (msg.note.author) typers.delete(msg.note.author);
           renderTyping();
           if (!isVisible(msg.note)) break;

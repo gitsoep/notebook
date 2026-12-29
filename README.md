@@ -3,13 +3,12 @@
 A shared, real-time chat page where signed-in users exchange notes on one common "notebook".
 
 - Live notes over WebSockets, with an online list and typing indicator
-- Notes persist to `data/notes.json` (last 500 kept)
+- Notes persist to `data/notes.json` with no automatic history limit; they stay until an admin deletes them.
 - Enter to send a note, Shift+Enter for a new line; URLs become links. Admins can optionally enable compact
   link previews for their own account in the browser’s account menu (off by default).
 - File sharing up to 50 MB per file — use the paperclip, drag files onto the notebook, or paste them.
   Images (PNG, JPEG, GIF, WebP, AVIF) show an inline preview; other files download. Files are stored in
-  `data/uploads/`, only signed-in users can fetch them, and they're deleted along with their note when it
-  falls out of the last 500.
+  `data/uploads/`, only signed-in users can fetch them, and they're deleted when an admin deletes their note.
 - Optional desktop notifications for new notes from others while the tab is in the background — click
   **Alerts** in the sidebar to turn them on (requires HTTPS or `localhost`)
 
@@ -41,6 +40,11 @@ npm start            # http://localhost:3000  (override with PORT=8080 npm start
 ```
 
 Data files (`data/users.json`, `data/sessions.json`, `data/notes.json`, `data/uploads/`) are created automatically.
+
+Older versions automatically deleted notes beyond the most recent 500, including their attachments.
+Removing that limit does not restore already-deleted history. To recover it, restore the missing notes
+and attachments from a backup while the server is stopped, preserving newer notes as well.
+Back up the data directory or Docker data volume regularly and monitor disk usage as history grows.
 
 Behind a reverse proxy, raise its request body limit to allow 50 MB uploads (for nginx:
 `client_max_body_size 50m;` — the default is 1 MB).
